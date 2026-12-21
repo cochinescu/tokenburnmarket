@@ -18,7 +18,7 @@ function refuse(code: string, message: string): Decision {
 }
 
 const required = refuse("evidence_required",
-  "Scoring needs matched runtime usage from T3 Code, Claude Code or Codex, or a server-confirmed provider report. File totals alone do not count.");
+  "Scoring needs matched runtime usage from T3 Code, Claude Code, Codex, Grok CLI or Antigravity, or a server-confirmed provider report. File totals alone do not count.");
 
 const counters = ["inputTokens", "cachedInputTokens", "cacheWriteTokens", "outputTokens", "reasoningTokens"] as const;
 
@@ -33,6 +33,7 @@ function supportedModel(row: SyncDay) {
     case "claude": return /^claude-[a-z0-9.-]+$/.test(row.model);
     case "codex": return /^(gpt-|o[134](?:-|$))[a-z0-9.-]*$/.test(row.model);
     case "antigravity": return /^gemini-[a-z0-9.-]+$/.test(row.model);
+    case "grok": return /^grok-4\.[567](?:-build(?:-fast)?)?$/.test(row.model);
     default: return false;
   }
 }

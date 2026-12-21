@@ -37,6 +37,16 @@ log_sse_deltas = false
 tool_result = { max_bytes = 0 }
 exporter = { otlp-http = { endpoint = "http://127.0.0.1:47318/v1/logs", protocol = "json" } }`;
 
+const grokLiveConfig = `export GROK_EXTERNAL_OTEL=1
+export OTEL_LOGS_EXPORTER=otlp
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:47318`;
+
+const agyLiveConfig = `export ANTIGRAVITY_OTEL_ENABLED=true
+export ANTIGRAVITY_OTEL_LOGS_EXPORTER=otlp
+export ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:47318
+export ANTIGRAVITY_OTEL_EXPORTER_OTLP_INSECURE=true`;
+
 export default function DocsSetupPage() {
   return (
     <article>
@@ -44,12 +54,12 @@ export default function DocsSetupPage() {
       <h1 className="type-title mt-3">Connect a computer.</h1>
       <p className="page-intro mt-4">
         Run setup once on each machine where you code. Use collector 0.6.0 or later.
-        New scores need matching runtime evidence from T3 Code, Claude Code or Codex, or a provider report.
+        New scores need matching runtime evidence from T3 Code, Claude Code, Codex, Grok CLI or Antigravity, or a provider report.
       </p>
       <p className="mt-3 text-sm text-muted">
         Supported T3 Code agents include Codex, Claude and{" "}
         <a className="inline-link" href="#antigravity">Antigravity (agy)</a>.
-        Outside T3 Code, <a className="inline-link" href="#live">turn on live usage</a> for Claude Code and Codex.
+        Outside T3 Code, <a className="inline-link" href="#live">turn on live usage</a> for Claude Code, Codex, Grok CLI and Antigravity CLI.
         {" "}<Link href="/docs/verification" className="inline-link">Check what counts</Link>
       </p>
       <div className="mt-5 flex flex-wrap gap-x-6 gap-y-2 text-sm text-primary-text">
@@ -195,9 +205,10 @@ export default function DocsSetupPage() {
       <div className="signal-rail my-10" aria-hidden />
 
       <section id="live" className="scroll-mt-20">
-        <h2 className="type-heading">Score Claude Code and Codex</h2>
+        <h2 className="type-heading">Score agents used outside T3 Code</h2>
         <p className="mt-3 text-[0.95rem] text-muted">
-          T3 Code turns count on their own. To count Claude Code and Codex used directly, let them report each
+          T3 Code turns count on their own. To count Claude Code, Codex, Grok CLI and Antigravity CLI used
+          directly, let them report each
           response to the daemon. Add this to <span className="type-data">~/.claude/settings.json</span>:
         </p>
         <pre className="type-data mt-4 max-w-[38rem] overflow-x-auto rounded-(--radius-panel) border border-border bg-surface-sunken p-4 text-[0.88rem] text-foreground">
@@ -210,16 +221,29 @@ export default function DocsSetupPage() {
           {codexLiveConfig}
         </pre>
         <p className="mt-5 text-[0.95rem] text-muted">
+          For Grok CLI, set these in the shell that starts it. They were found working on grok 1.0.112:
+        </p>
+        <pre className="type-data mt-4 max-w-[38rem] overflow-x-auto rounded-(--radius-panel) border border-border bg-surface-sunken p-4 text-[0.88rem] text-foreground">
+          {grokLiveConfig}
+        </pre>
+        <p className="mt-5 text-[0.95rem] text-muted">
+          For Antigravity CLI (agy), set these in the same place. Google does not document these
+          switches. They were found working on agy 1.6.1.
+        </p>
+        <pre className="type-data mt-4 max-w-[38rem] overflow-x-auto rounded-(--radius-panel) border border-border bg-surface-sunken p-4 text-[0.88rem] text-foreground">
+          {agyLiveConfig}
+        </pre>
+        <p className="mt-5 text-[0.95rem] text-muted">
           Restart the agents, then check that <span className="type-data">tokenburnmarket status</span> says the
           daemon is listening. If you already send telemetry to a collector of your own, these lines replace the
           logs endpoint and drop the session and account ids from Claude Code&apos;s metrics too.
         </p>
         <p className="mt-3 text-[0.95rem] text-muted">
           The telemetry goes only to 127.0.0.1, your own computer. The daemon keeps the time and a hash of each
-          response and drops the rest. Both agents put your account email in these events, with no setting to
-          leave it out. The daemon never stores, logs or uploads it. If you stop using the daemon, remove these
+          response, and for Grok its token counts, and drops the rest. Claude Code, Codex and Grok put your account
+          email in these events, with no setting to leave it out. The daemon never stores, logs or uploads it. If you stop using the daemon, remove these
           lines.{" "}
-          <a href="https://github.com/formidable-oss/tokenburnmarket/blob/main/packages/cli/README.md#score-claude-code-and-codex" className="inline-link">
+          <a href="https://github.com/formidable-oss/tokenburnmarket/blob/main/packages/cli/README.md#score-agents-used-outside-t3-code" className="inline-link">
             What each agent sends
           </a>
         </p>

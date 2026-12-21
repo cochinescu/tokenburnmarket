@@ -98,6 +98,14 @@ describe("runtime measurement", () => {
     expect(await score({ ...codex, outputTokens: 649 })).toMatchObject({ reason: { code: "history_mismatch" } });
   });
 
+  it("scores Grok turns for the priced Grok models only", async () => {
+    const grok = { ...day, provider: "grok", model: "grok-4.7-build", turns: [{ ...turn, cacheWriteTokens: 0 }] };
+    expect(await score(grok)).toHaveProperty("row.measurement", "runtime");
+    for (const model of ["grok-4.7-mega", "grok-9", "gpt-6.3-astra", "claude-opus-5-5"]) {
+      expect(await score({ ...grok, model })).toMatchObject({ reason: { code: "evidence_required" } });
+    }
+  });
+
   it("requires the Antigravity response identity that was matched locally", async () => {
     const hash = createHash("sha256").update("t3-agy-v1:" + day.receipts[0]).digest("hex");
     const agy = { ...day, provider: "antigravity", model: "gemini-4-neon", cacheWriteTokens: 0,

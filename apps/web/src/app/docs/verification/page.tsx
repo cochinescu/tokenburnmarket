@@ -16,7 +16,7 @@ export default function DocsVerificationPage() {
       <p className="eyebrow"><Glyph name="verified" size={16} />Verification</p>
       <h1 className="type-title mt-3">What counts toward your score?</h1>
       <p className="page-intro mt-4">
-        Collector 0.6.0 and later can score completed T3 Code turns and live Claude Code or Codex responses that
+        Collector 0.6.0 and later can score completed T3 Code turns and live Claude Code, Codex, Grok CLI or Antigravity responses that
         match local history, or usage the server confirms directly with a provider. You can still inspect
         unsupported usage locally.
       </p>
@@ -32,11 +32,11 @@ export default function DocsVerificationPage() {
           </dd>
         </div>
         <div className="py-5">
-          <dt className="flex items-center gap-2 font-semibold"><Glyph name="computer" className="text-primary" />Claude Code and Codex, live</dt>
+          <dt className="flex items-center gap-2 font-semibold"><Glyph name="computer" className="text-primary" />Agents outside T3 Code, live</dt>
           <dd className="mt-2 text-muted">
-            Outside T3 Code, both agents can report each response to the daemon while they work.
-            A response counts when the local transcript has it at the same time, with the same model and token counts.
-            Each report counts once. Work done before you turn this on, or while the daemon is off, has no live record and does not score.{" "}
+            Outside T3 Code, Claude Code, Codex, Grok CLI and Antigravity CLI can report each response to the daemon
+            while they work. A response counts when local history has it at the same time, with the same model and token
+            counts. Grok history totals each turn, so its responses must add up to the turn. Each report counts once. Work done before you turn this on, or while the daemon is off, has no live record and does not score.{" "}
             <Link href="/docs/setup#live" className="inline-link">Turn it on</Link>
           </dd>
         </div>
