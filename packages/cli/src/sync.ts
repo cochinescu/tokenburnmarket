@@ -22,6 +22,7 @@ import {
   SyncPayloadSchema,
 } from "@tokenburnmarket/core";
 import type { SyncDay, SyncPayload, SyncTrigger, TrustLevel } from "@tokenburnmarket/core";
+import { antigravityCalls } from "./antigravity.js";
 import { readUsageAggregates } from "./ccusage.js";
 import { buildSyncDays, windowStart } from "./collect.js";
 import { currentConfigPath, readConfig, writeConfig } from "./config.js";
@@ -299,11 +300,13 @@ async function syncLocked(options: SyncOptions): Promise<number> {
     : await (options.collectUsage ?? readMachineUsage)(sourceOptions);
   options.signal?.throwIfAborted();
   const observations = (options.readTurns ?? readT3Turns)({ ...sourceOptions, now, antigravity });
+  if (antigravity) calls.push(...antigravityCalls(antigravity));
   const live = readLiveTurns(dirname(configPath), calls, now);
-  for (const [provider, name] of [["claude", "Claude Code"], ["codex", "Codex"]] as const) {
+  for (const [provider, name] of [["claude", "Claude Code"], ["codex", "Codex"],
+    ["grok", "Grok CLI"], ["antigravity", "Antigravity"]] as const) {
     const observed = [...observations.keys(), ...live.keys()].some((key) => key.split(" ")[1] === provider);
     if (!observed && calls.some((call) => call.provider === provider)) {
-      log(`No ${name} usage was recorded live, so none of it can score. Run tokenburnmarket status, and see "Score Claude Code and Codex" in the README.`);
+      log(`No ${name} usage was recorded live, so none of it can score. Run tokenburnmarket status, and see "Score agents used outside T3 Code" in the README.`);
     }
   }
   options.signal?.throwIfAborted();

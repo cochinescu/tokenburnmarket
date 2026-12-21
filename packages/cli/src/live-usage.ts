@@ -1,23 +1,31 @@
 /*
-  Live usage from Claude Code and Codex, for people who run them outside T3 Code.
+  Live usage from Claude Code, Codex, Grok CLI and Antigravity, for people who
+  run them outside T3 Code.
 
-  Both agents can report every API response over OpenTelemetry while they work.
+  All four can report every API response over OpenTelemetry while they work.
   The daemon listens on loopback and keeps one line per response: its time and a
   hash of the native id, the model and the exact counters. A sync then pairs each
   line with at most one call in the local transcripts, written at that moment.
   Only paired calls become runtime records, so editing or copying transcript
   lines later cannot add usage, reprice it or move it to another day (ADR 0009).
 
+  Grok transcripts only total each turn, and its events number their prompts
+  differently from the transcript. So its line hashes the session and model, and
+  keeps beside it the counters to add up and a hash that groups one prompt.
+
   Telemetry also carries the account email and other details. The receiver picks
-  out the fields below and drops the rest unread. Only the hash and time are kept,
-  and nothing from a request is ever logged.
+  out the fields below and drops the rest unread. Only hashes, times and Grok's
+  counters are kept, and nothing from a request is ever logged.
 */
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { receiptCutoffDay, type RuntimeTurn } from "@tokenburnmarket/core";
+import { antigravityRuntimeHash } from "./antigravity.js";
+import { decodeLogs } from "./otlp.js";
 import { receiptKey } from "./receipts.js";
 
 export const LIVE_USAGE_PORT = 47318;
@@ -33,13 +41,19 @@ const EVENT_FIELDS = new Set([
   "event.name", "event.kind", "event.timestamp", "model", "request_id", "conversation.id",
   "input_tokens", "cache_read_tokens", "cache_creation_tokens", "output_tokens",
   "input_token_count", "cached_token_count", "cache_write_token_count", "output_token_count", "reasoning_token_count",
+  // Grok CLI.
+  "session.id", "prompt.id", "reasoning_tokens",
+  // Antigravity.
+  "gen_ai.response.id", "gen_ai.response.model", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens",
+  "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_creation.input_tokens",
+  "antigravity.usage.thinking_output_tokens",
 ]);
 
 type Counters = Omit<RuntimeTurn, "hash">;
 
-/** One API response in a local transcript. The ids stay on this machine. */
+/** One API response in a local transcript, or one Grok turn. The ids stay on this machine. */
 export interface TranscriptCall {
-  provider: "claude" | "codex";
+  provider: "claude" | "codex" | "grok" | "antigravity";
   day: string;
   /** When the transcript line was written, in epoch milliseconds. */
   at: number;
@@ -47,14 +61,35 @@ export interface TranscriptCall {
   model: string;
   /** The model the transcript names. It differs from `model` only for a Codex alias. */
   nativeModel: string;
-  /** What the live event names: Claude's request id, Codex's thread id. Empty when a proxy dropped it, which never matches. */
+  /**
+   * What the live event names: Claude's request id, Codex's thread id, Grok's session id,
+   * Antigravity's response hash. Empty when a proxy dropped it, which never matches.
+   */
   source: string;
-  /** Unique per response: Claude's request id, Codex's response id. */
+  /**
+   * Unique per response: Claude's request id, Codex's response id, Grok's session and prompt ids.
+   * For Antigravity, the runtime record hash.
+   */
   id: string;
   counters: Counters;
+  /** Grok only: how many responses the turn's counters add up. */
+  modelCalls?: number;
 }
 
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+const COUNTERS = ["inputTokens", "cachedInputTokens", "cacheWriteTokens", "outputTokens", "reasoningTokens"] as const;
+
+/** One recorded line. Grok's also carry counters, in `COUNTERS` order, and their prompt's hash. */
+interface Report {
+  at: number;
+  counts: number[];
+  prompt: string;
+}
+
+/** Grok reports the selected model and bills under its build. The server prices both as one. */
+const grokModel = (model: string) => model.replace(/^(grok-4\.[567])-build(?:-fast)?$/, "$1");
+const grokFingerprint = (source: string, model: string) => sha256(["live-grok-v1", source, grokModel(model)]);
 
 function fingerprint(provider: string, source: string, model: string, c: Counters): string {
   return sha256(["live-usage-v1", provider, source, model,
@@ -85,12 +120,49 @@ function list(value: unknown, key: string): Record<string, unknown>[] {
   return Array.isArray(items) ? items.filter((item) => typeof item === "object" && item !== null) : [];
 }
 
-/** `hash time` for each completed response in one OTLP/JSON logs request. */
+/** Grok and Antigravity events carry their time on the log record only. */
+function recordTime(record: Record<string, unknown>): number {
+  const at = Math.floor(Number(record.timeUnixNano) / 1_000_000);
+  return Number.isSafeInteger(at) && at > 0 ? at : NaN;
+}
+
+/** `hash time` for each completed response in one OTLP logs request. Grok lines add `counters prompt`. */
 export function liveFingerprints(body: unknown): string[] {
   const found: string[] = [];
   for (const record of list(body, "resourceLogs").flatMap((r) => list(r, "scopeLogs")).flatMap((s) => list(s, "logRecords"))) {
     const a = Object.fromEntries(list(record, "attributes").filter(({ key }) => EVENT_FIELDS.has(String(key))).map(({ key, value }) =>
       [String(key), Object.values((value ?? {}) as Record<string, unknown>)[0]]));
+    // Grok names the event on the log record, not in an attribute.
+    if ((a["event.name"] ?? record.eventName) === "grok_code.api_request") {
+      const time = recordTime(record);
+      const session = a["session.id"];
+      const prompt = a["prompt.id"];
+      // Grok counts cache inside input and reasoning inside output, as Codex does.
+      const c = codexCounters(a.input_tokens, a.cache_read_tokens, a.cache_creation_tokens,
+        a.output_tokens, a.reasoning_tokens);
+      if (c && !Number.isNaN(time) && typeof a.model === "string" && a.model &&
+          typeof session === "string" && session && typeof prompt === "string" && prompt) {
+        found.push(`${grokFingerprint(session, a.model)} ${time} ${COUNTERS.map((k) => c[k]).join(",")} ${
+          sha256(["live-grok-prompt-v1", session, prompt])}`);
+      }
+      continue;
+    }
+    if (a["event.name"] === "antigravity.gen_ai.usage") {
+      const time = recordTime(record);
+      const id = a["gen_ai.response.id"];
+      const model = a["gen_ai.response.model"];
+      // Antigravity counts cache outside input, and thinking inside output.
+      const c = liveCounters(a["gen_ai.usage.input_tokens"], a["gen_ai.usage.cache_read.input_tokens"],
+        a["gen_ai.usage.cache_creation.input_tokens"], a["gen_ai.usage.output_tokens"],
+        a["antigravity.usage.thinking_output_tokens"]);
+      if (c && c.outputTokens >= c.reasoningTokens && !Number.isNaN(time) &&
+          typeof id === "string" && id && typeof model === "string" && model) {
+        const hash = antigravityRuntimeHash(createHash("sha256").update(`antigravity:${id}`).digest("hex"));
+        found.push(`${fingerprint("antigravity", hash, model,
+          { ...c, outputTokens: c.outputTokens - c.reasoningTokens })} ${time}`);
+      }
+      continue;
+    }
     const at = typeof a["event.timestamp"] === "string" ? Date.parse(a["event.timestamp"]) : NaN;
     if (Number.isNaN(at) || typeof a.model !== "string" || !a.model) continue;
     if (a["event.name"] === "api_request" && typeof a.request_id === "string" && a.request_id) {
@@ -128,10 +200,10 @@ export function saveFingerprints(configDir: string, lines: readonly string[], no
   return true;
 }
 
-/** Times each response was reported, by hash. An exporter that retries repeats a line, which counts once. */
-function readFingerprints(configDir: string, now: Date): Map<string, number[]> {
+/** The reports under each hash. An exporter that retries repeats a line, which counts once. */
+function readFingerprints(configDir: string, now: Date): Map<string, Report[]> {
   const dir = liveDir(configDir);
-  const seen = new Map<string, number[]>();
+  const seen = new Map<string, Report[]>();
   let lines: Set<string>;
   try {
     lines = new Set(dayFiles(dir, now).current.flatMap((name) => readFileSync(join(dir, name), "utf8").split("\n")));
@@ -139,13 +211,37 @@ function readFingerprints(configDir: string, now: Date): Map<string, number[]> {
     return seen; // Nothing recorded yet.
   }
   for (const line of lines) {
-    const [hash, at] = line.split(" ");
+    const [hash, at, counts, prompt] = line.split(" ");
     if (!hash || !at) continue;
-    const times = seen.get(hash);
-    if (times) times.push(Number(at));
-    else seen.set(hash, [Number(at)]);
+    const report = { at: Number(at), counts: counts?.split(",").map(Number) ?? [], prompt: prompt ?? "" };
+    const reports = seen.get(hash);
+    if (reports) reports.push(report);
+    else seen.set(hash, [report]);
   }
   return seen;
+}
+
+/**
+ * The recorded Grok prompt whose responses add up to exactly what one transcript
+ * turn billed, the closest in time if several do. It is used up.
+ */
+function takeGrokPrompt(seen: Map<string, Report[]>, call: TranscriptCall): string | undefined {
+  const key = grokFingerprint(call.source, call.nativeModel);
+  const reports = seen.get(key) ?? [];
+  const prompts = new Map<string, Report[]>();
+  for (const report of reports) prompts.set(report.prompt, [...(prompts.get(report.prompt) ?? []), report]);
+  let found: string | undefined;
+  let closest = MATCH_WINDOW_MS;
+  for (const [prompt, responses] of prompts) {
+    const distance = Math.abs(responses.reduce((last, r) => Math.max(last, r.at), 0) - call.at);
+    if (responses.length === call.modelCalls && distance <= closest &&
+        COUNTERS.every((name, i) => responses.reduce((sum, r) => sum + r.counts[i]!, 0) === call.counters[name])) {
+      found = prompt;
+      closest = distance;
+    }
+  }
+  if (found !== undefined) seen.set(key, reports.filter((report) => report.prompt !== found));
+  return found;
 }
 
 /** Transcript calls that were also reported live, as runtime records per Usage row. */
@@ -154,17 +250,26 @@ export function readLiveTurns(configDir: string, calls: readonly TranscriptCall[
   const rows = new Map<string, RuntimeTurn[]>();
   const claimed = new Set<string>();
   for (const call of calls) {
-    // Resumed and forked sessions repeat calls across files.
-    const hash = sha256(["live-turn-v1", call.provider, call.id]);
-    if (claimed.has(hash)) continue;
-    // One report vouches for one response, so take the closest and use it up.
-    // Codex reports carry no response id, which is why this has to count.
-    const times = seen.get(fingerprint(call.provider, call.source, call.nativeModel, call.counters)) ?? [];
-    const distance = (index: number) => Math.abs(times[index]! - call.at);
-    const nearest = [...times.keys()].sort((a, b) => distance(a) - distance(b))[0];
-    if (nearest === undefined || distance(nearest) > MATCH_WINDOW_MS) continue;
-    times.splice(nearest, 1);
-    claimed.add(hash);
+    let hash: string;
+    if (call.provider === "grok") {
+      // The record is named after what was heard live, so a renamed transcript turn is still the same one.
+      const prompt = takeGrokPrompt(seen, call);
+      if (prompt === undefined) continue;
+      hash = sha256(["live-turn-v1", "grok", prompt]);
+    } else {
+      // Resumed and forked sessions repeat calls across files.
+      // The server knows an Antigravity response by the hash T3 Code records send.
+      hash = call.provider === "antigravity" ? call.id : sha256(["live-turn-v1", call.provider, call.id]);
+      if (claimed.has(hash)) continue;
+      // One report vouches for one response, so take the closest and use it up.
+      // Codex reports carry no response id, which is why this has to count.
+      const reports = seen.get(fingerprint(call.provider, call.source, call.nativeModel, call.counters)) ?? [];
+      const distance = (index: number) => Math.abs(reports[index]!.at - call.at);
+      const nearest = [...reports.keys()].sort((a, b) => distance(a) - distance(b))[0];
+      if (nearest === undefined || distance(nearest) > MATCH_WINDOW_MS) continue;
+      reports.splice(nearest, 1);
+      claimed.add(hash);
+    }
     const key = receiptKey(call.day, call.provider, call.model);
     const turns = rows.get(key);
     if (turns) turns.push({ hash, ...call.counters });
@@ -188,10 +293,10 @@ export interface LiveListener {
 }
 
 /**
- * Listen for OTLP/JSON logs on loopback, and keep trying while the port is taken.
+ * Listen for OTLP logs on loopback, and keep trying while the port is taken.
  *
- * Web pages are kept out twice. A JSON content type makes a browser ask first,
- * and this server never says yes. The Host check stops a page whose own domain
+ * Web pages are kept out twice. A JSON or protobuf content type makes a browser
+ * ask first, and this server never says yes. The Host check stops a page whose own domain
  * was pointed at 127.0.0.1.
  */
 export function listenForLiveUsage(
@@ -218,7 +323,15 @@ export function listenForLiveUsage(
     if (host !== `127.0.0.1:${bound}` && host !== `localhost:${bound}`) return reply(403);
     if (request.method === "GET" && request.url === "/") return reply(200, { service: SERVICE });
     if (request.method !== "POST" || request.url !== "/v1/logs") return reply(404);
-    if (!request.headers["content-type"]?.startsWith("application/json")) return reply(415);
+    const type = request.headers["content-type"];
+    const proto = type?.startsWith("application/x-protobuf") ?? false;
+    const encoding = request.headers["content-encoding"] ?? "identity";
+    if (!proto && !type?.startsWith("application/json")) return reply(415);
+    if (encoding !== "identity" && encoding !== "gzip") return reply(415);
+    // Answer in kind. An empty protobuf body is a complete success.
+    const answer = (status: number) => proto
+      ? void response.writeHead(status, { "content-type": "application/x-protobuf" }).end()
+      : reply(status);
     const chunks: Buffer[] = [];
     let size = 0;
     request.on("data", (chunk: Buffer) => {
@@ -226,20 +339,22 @@ export function listenForLiveUsage(
       if (size <= MAX_BODY_BYTES) chunks.push(chunk);
     });
     request.on("end", () => {
-      if (size > MAX_BODY_BYTES) return reply(413);
+      if (size > MAX_BODY_BYTES) return answer(413);
       let body: unknown;
       try {
-        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      } catch {
-        return reply(400);
+        let bytes: Buffer = Buffer.concat(chunks);
+        if (encoding === "gzip") bytes = gunzipSync(bytes, { maxOutputLength: MAX_BODY_BYTES });
+        body = proto ? decodeLogs(bytes, EVENT_FIELDS) : JSON.parse(bytes.toString("utf8"));
+      } catch (error) {
+        return answer((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE" ? 413 : 400);
       }
       try {
-        if (saveFingerprints(configDir, liveFingerprints(body))) return reply(200);
+        if (saveFingerprints(configDir, liveFingerprints(body))) return answer(200);
         complain("Live usage for the day is full. Later responses will not score.");
-        reply(507);
+        answer(507);
       } catch (error) {
         complain(`Could not record live usage: ${(error as NodeJS.ErrnoException).code ?? "unknown error"}`);
-        reply(503);
+        answer(503);
       }
     });
   });
@@ -280,7 +395,7 @@ export async function liveUsageStatus(configDir: string, now = new Date(), port 
   } catch {
     state = "off, the daemon is not listening";
   }
-  const times = [...readFingerprints(configDir, now).values()].flat();
-  const last = times.reduce((a, b) => Math.max(a, b), 0);
+  const reports = [...readFingerprints(configDir, now).values()].flat();
+  const last = reports.reduce((latest, report) => Math.max(latest, report.at), 0);
   return `${state}, last response ${last ? new Date(last).toISOString() : "never"}`;
 }

@@ -372,7 +372,11 @@ function billedZero(value: unknown): boolean {
  * under. A turn that split across models files one Receipt per model, matching
  * the one row per model that ccusage emits for it.
  */
-export function readGrokStreams(roots: readonly string[], sinceDay?: string): ReceiptIndex {
+export function readGrokStreams(
+  roots: readonly string[],
+  sinceDay?: string,
+  onCall?: (call: TranscriptCall) => void,
+): ReceiptIndex {
   const index: ReceiptIndex = new Map();
 
   for (const root of roots) {
@@ -420,6 +424,17 @@ export function readGrokStreams(roots: readonly string[], sinceDay?: string): Re
           if (!model || billedZero(billed)) continue;
           add(index, day, "grok", model, hash);
         }
+
+        // A turn split across models cannot be matched to its reports, so only single-model turns are offered.
+        const [only, ...others] = Object.entries(modelUsage);
+        if (!onCall || !only?.[0] || others.length || !isRecord(only[1])) continue;
+        const [model, billed] = only;
+        const counters = codexCounters(billed.inputTokens, billed.cachedReadTokens,
+          billed.cacheCreationTokens, billed.outputTokens, billed.reasoningTokens);
+        if (!counters || typeof billed.modelCalls !== "number") continue;
+        const at = typeof agentTime === "number" && agentTime > 0 ? agentTime : (entry.timestamp as number) * 1000;
+        onCall({ provider: "grok", day, at, model, nativeModel: model, source: sessionId,
+          id: `${sessionId}:${promptId}`, counters, modelCalls: billed.modelCalls });
       }
     }
   }
@@ -469,7 +484,7 @@ export function readReceiptStreams(
     readCodexStreams(codexRoots(env, home), sinceDay, {
       sessionModels: options.codexSessionModels, onCall: options.onCall,
     }),
-    readGrokStreams(grokRoots(env, home), sinceDay),
+    readGrokStreams(grokRoots(env, home), sinceDay, options.onCall),
     readPiStreams(usageRoots(usageEnvironment(env, home).PI_AGENT_DIR, home, [join(home, ".pi", "agent", "sessions")]), sinceDay),
   ];
   for (const stream of rest) {

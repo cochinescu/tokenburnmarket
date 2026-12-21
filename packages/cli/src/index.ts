@@ -46,7 +46,7 @@ const USAGE = `tokenburnmarket
   --version        print the version
 
 Scoring needs runtime usage that matches local history, from T3 Code or live from
-Claude Code and Codex, or a server-confirmed provider report.
+Claude Code, Codex, Grok CLI and Antigravity, or a server-confirmed provider report.
 
 The MCP server exposes sync_usage, my_stats, my_communities, list_markets and
 place_bet. place_bet quotes the trade and spends nothing unless it is called

@@ -15,7 +15,7 @@ export interface MachineUsage {
 }
 
 export interface MachineUsageOptions extends CcusageOptions {
-  /** Called for each Claude Code and Codex response, to match against live usage. */
+  /** Called for each Claude Code and Codex response and each Grok turn, to match against live usage. */
   onCall?: (call: TranscriptCall) => void;
   readBase?: typeof readUsageAggregates;
   readCodexSessionModels?: typeof readCodexSessionModels;

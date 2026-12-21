@@ -11,6 +11,7 @@ import { basename, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { RuntimeTurn } from "@tokenburnmarket/core";
 import type { UsageAggregate } from "./ccusage.js";
+import type { TranscriptCall } from "./live-usage.js";
 import { receiptKey, type ReceiptIndex } from "./receipts.js";
 import { openTurnDatabase, readRows } from "./turn-database.js";
 import { usageRoots } from "./usage-environment.js";
@@ -137,6 +138,11 @@ export function antigravityThreadKey(session: string): string {
   return createHash("sha256").update("t3-agy-thread-v1:").update(session).digest("hex");
 }
 
+/** The runtime record hash of one response, from its receipt hash. The server derives the same. */
+export function antigravityRuntimeHash(receipt: string): string {
+  return createHash("sha256").update("t3-agy-v1:").update(receipt).digest("hex");
+}
+
 interface ResponseStep {
   at: number;
   model: string;
@@ -227,8 +233,7 @@ function scanDatabase(db: DatabaseSync, days: Days, seen: Set<string>, thread: s
     totals.reasoningTokens += step.reasoningTokens;
     totals.receipts.add(hash);
     if (Number.isFinite(at)) {
-      const runtimeHash = createHash("sha256").update("t3-agy-v1:").update(hash).digest("hex");
-      totals.responses.push({ thread, at, model, modelId, turn: { hash: runtimeHash, ...step } });
+      totals.responses.push({ thread, at, model, modelId, turn: { hash: antigravityRuntimeHash(hash), ...step } });
     }
     models.set(model, totals);
   }
@@ -320,4 +325,14 @@ export async function supplementAntigravity(
   }
   for (const responses of index.values()) responses.sort((a, b) => a.at - b.at);
   return index;
+}
+
+/** The matched responses, in the form live reports confirm. */
+export function antigravityCalls(index: AntigravityIndex): TranscriptCall[] {
+  // agy write accounting has not been validated against a nonzero sample.
+  return [...index.values()].flat().filter(({ turn }) => turn.cacheWriteTokens === 0)
+    .map(({ at, model, turn: { hash, ...counters } }) => ({
+      provider: "antigravity", day: new Date(at).toISOString().slice(0, 10), at, model, nativeModel: model,
+      source: hash, id: hash, counters,
+    }));
 }

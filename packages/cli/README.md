@@ -5,14 +5,15 @@ your coding agents burned, and trade the markets from inside the agent you are
 already talking to.
 
 New scoring requires **0.6.0 or later**. The server counts completed T3 Code
-turns and live Claude Code or Codex responses that match local history, or a
+turns and live Claude Code, Codex, Grok CLI or Antigravity CLI responses that
+match local history, or a
 matching report it fetches for a dedicated organization API key. A transcript or
 a signed total alone is insufficient. Earlier scores stay in place.
 
 Uploads contain UTC dates, agent and model names, token totals, local cost
-estimates, per-turn counters and hashed identifiers. For Claude Code and Codex
-used outside T3 Code the counters are per API response, which shows a finer
-pattern of your day than T3 turns do. Prompts, raw session IDs, credentials and
+estimates, per-turn counters and hashed identifiers. For Claude Code, Codex and
+Antigravity used outside T3 Code the counters are per API response, which shows a
+finer pattern of your day than T3 turns do. Prompts, raw session IDs, credentials and
 file paths stay local.
 
 ## Connect
@@ -60,10 +61,10 @@ The daemon is a foreground loop, one per machine, held by a lock file. The dry
 run previews the service definition and changes nothing. It refuses to persist
 an executable from a temporary npx cache.
 
-## Score Claude Code and Codex
+## Score agents used outside T3 Code
 
-T3 Code turns count on their own. To count Claude Code and Codex used directly,
-let them report each response to the daemon. Add this to `~/.claude/settings.json`:
+T3 Code turns count on their own. To count Claude Code, Codex, Grok CLI and
+Antigravity CLI used directly, let them report each response to the daemon. Add this to `~/.claude/settings.json`:
 
 ```json
 {
@@ -87,6 +88,33 @@ tool_result = { max_bytes = 0 }
 exporter = { otlp-http = { endpoint = "http://127.0.0.1:47318/v1/logs", protocol = "json" } }
 ```
 
+For Grok CLI, set these in the shell that starts it, for example in `~/.zshrc`.
+They are from Grok's monitoring guide and were found working on grok 1.0.112.
+The guide also lists `[telemetry] otel_*` keys for `~/.grok/config.toml`. Those
+were not tried here.
+
+```sh
+export GROK_EXTERNAL_OTEL=1
+export OTEL_LOGS_EXPORTER=otlp
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:47318
+```
+
+The `OTEL_*` names are shared. Another program started from the same shell that
+reads them will send its telemetry to the daemon too, which drops what it does
+not know.
+
+For Antigravity CLI (`agy`), set these in the same place. Google does not
+document these switches. They were found working on agy 1.6.1 and another
+version may ignore them.
+
+```sh
+export ANTIGRAVITY_OTEL_ENABLED=true
+export ANTIGRAVITY_OTEL_LOGS_EXPORTER=otlp
+export ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:47318
+export ANTIGRAVITY_OTEL_EXPORTER_OTLP_INSECURE=true
+```
+
 Restart the agents and check `tokenburnmarket status`: "Live usage" says whether
 the daemon is listening and when it last recorded a response. If you already
 send telemetry to a collector of your own, these lines replace the logs endpoint
@@ -94,7 +122,11 @@ and drop the session and account ids from Claude Code's metrics too.
 
 A sync sends a response only if the local
 transcript has it at the same time, with the same model and token counts. Each
-report counts for one response. Work done before you turn this on, or while the
+report counts for one response. Grok transcripts only total each turn, and name
+its prompt differently from the events. A Grok turn counts when the responses
+reported for one prompt in that session are as many as the turn billed and add up
+to it exactly. A turn that used two models, or that billed a response Grok did not
+report, does not score. Work done before you turn this on, or while the
 daemon is off, has no live record and does not score. Neither does Claude Code
 behind a proxy (`ANTHROPIC_BASE_URL`) that drops the `request-id` header, because
 its events cannot be matched.
@@ -102,20 +134,27 @@ its events cannot be matched.
 What happens to the telemetry:
 
 - It goes to `127.0.0.1`, your own computer, and nowhere else.
-- The daemon keeps the time and one hash per response, and drops everything else.
-  The hash covers the request or thread id, the model and the token counts.
-- Your account email is in the events of both agents, and neither has a setting to
-  leave it out. The daemon never stores, logs or uploads it.
+- The daemon keeps the time and a hash per response, and drops everything else.
+  The hash covers the request, thread or response id, the model and the token
+  counts. For Grok it keeps the token counts themselves, a hash of the session id
+  and model, and a hash of the session and prompt ids.
+- Claude Code, Codex and Grok put your account email in their events, and none has
+  a setting to leave it out. The daemon never stores, logs or uploads it.
 - The lines above turn off what can be turned off: the session and account ids in
   Claude Code, and tool output in Codex. Prompt text is off by default in both.
 - The daemon also receives and drops the rest of what they send. Claude Code: the
   organization id, a random user id, your plan, and plugin, hook, tool and some MCP
   server names. Codex: the account id, the computer's name, the list of MCP
   servers, and tool names with their arguments, such as the commands it runs.
+  Grok: your user and team ids, session and prompt ids, prompt and response
+  lengths, and tool and MCP server events. Prompt text, tool arguments and tool
+  output are off unless you turn them on. Antigravity: conversation and execution ids, and
+  step, hook and error events. It also tries to send traces. The daemon refuses
+  those without reading them, so what they hold has not been checked.
 
 One risk is left. While the daemon is not running, another program could listen on
 port 47318 and receive the events. It would have to be running on your computer
-already, and a program running as you can read `~/.claude` and `~/.codex` anyway.
+already, and a program running as you can read your agents' local history anyway.
 If you stop using the daemon, remove the lines.
 
 ## Add MCP (optional)
@@ -175,8 +214,8 @@ native thread. Usage outside the matched portion earns no score. Missing
 runtime records may mean the tool is unsupported, the local profile was
 unavailable, or no eligible turn has completed yet.
 
-Claude Code and Codex responses reported to the daemon are matched one to one with
-their transcript. If T3 Code covers the same day and model, the fuller source
+Responses reported to the daemon are matched with local history, one report to
+one response. If T3 Code covers the same day and model, the fuller source
 counts and the two are never added.
 
 Both local sources can be edited. A runtime score means they agreed. Only a

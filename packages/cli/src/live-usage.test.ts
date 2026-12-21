@@ -1,14 +1,18 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { Server as NetServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fullerTurns, listenForLiveUsage, liveFingerprints, liveUsageStatus, readLiveTurns, saveFingerprints,
   type LiveListener, type TranscriptCall,
 } from "./live-usage.js";
-import { readClaudeStreams, readCodexStreams, receiptKey } from "./receipts.js";
+import { antigravityCalls, antigravityRuntimeHash, type AntigravityIndex } from "./antigravity.js";
+import { decodeLogs } from "./otlp.js";
+import { readClaudeStreams, readCodexStreams, readGrokStreams, receiptKey } from "./receipts.js";
 
 const day = "2026-12-21";
 const now = new Date(`${day}T12:00:00.000Z`);
@@ -182,6 +186,144 @@ describe("live usage", () => {
   });
 });
 
+// The smallest protobuf writer that can say what Grok and Antigravity send.
+function varint(value: number) {
+  const bytes: number[] = [];
+  for (; value > 127; value = Math.floor(value / 128)) bytes.push((value % 128) | 128);
+  return Buffer.from([...bytes, value]);
+}
+const bytesField = (id: number, ...parts: (Buffer | string)[]) => {
+  const body = Buffer.concat(parts.map((part) => Buffer.from(part)));
+  return Buffer.concat([varint(id * 8 + 2), varint(body.length), body]);
+};
+const keyValue = (key: string, value: Value) => bytesField(6, bytesField(1, key),
+  bytesField(2, typeof value === "number" ? Buffer.concat([varint(3 * 8), varint(value)]) : bytesField(1, value)));
+function protobuf(...records: (Event & { time?: string })[]) {
+  return bytesField(1, bytesField(2, ...records.map(({ time = `${day}T10:00:00.000Z`, ...attributes }) => {
+    // Grok puts the event name on the record itself, Antigravity in an attribute.
+    const eventName = String(attributes["event.name"]);
+    if (eventName.startsWith("grok_code.")) delete (attributes as Event)["event.name"];
+    const nanos = Buffer.alloc(8);
+    nanos.writeBigUInt64LE(BigInt(Date.parse(time)) * 1_000_000n);
+    return bytesField(2, Buffer.from([1 * 8 + 1]), nanos, bytesField(12, eventName),
+      ...Object.entries(attributes).map(([key, value]) => keyValue(key, value)));
+  })));
+}
+const EVERY_FIELD = { has: () => true } as unknown as ReadonlySet<string>;
+const recordProto = (...events: (Event & { time?: string })[]) =>
+  saveFingerprints(dir, liveFingerprints(decodeLogs(protobuf(...events), EVERY_FIELD)), now);
+
+const grokEvent = {
+  "event.name": "grok_code.api_request", "session.id": "session-secret", "prompt.id": "prompt-secret", model: "grok-4.7",
+  input_tokens: 1000, cache_read_tokens: 600, cache_creation_tokens: 0, output_tokens: 90, reasoning_tokens: 40,
+};
+// Grok's events number a prompt differently from its transcript.
+const otherPrompt = { ...grokEvent, "prompt.id": "prompt-other" };
+const billedOnce = { inputTokens: 1000, cachedReadTokens: 600, cacheCreationTokens: 0, outputTokens: 90, reasoningTokens: 40, modelCalls: 1 };
+const billedTwice = { inputTokens: 2000, cachedReadTokens: 1200, cacheCreationTokens: 0, outputTokens: 180, reasoningTokens: 80, modelCalls: 2 };
+
+type GrokLine = { prompt?: string; model?: string; billed?: object; at?: string; file?: string; also?: string };
+function grokTurns(...lines: GrokLine[]) {
+  const root = join(dir, "grok");
+  rmSync(root, { recursive: true, force: true });
+  for (const file of new Set(lines.map((line) => line.file ?? "a"))) {
+    mkdirSync(join(root, "sessions/p", file), { recursive: true });
+    writeFileSync(join(root, "sessions/p", file, "updates.jsonl"), lines.filter((line) => (line.file ?? "a") === file).map((line) => {
+      const at = Date.parse(line.at ?? `${day}T10:00:00.300Z`);
+      const billed = line.billed ?? billedOnce;
+      return JSON.stringify({ timestamp: Math.floor(at / 1000), params: {
+        sessionId: "session-secret", _meta: { agentTimestampMs: at }, update: {
+          sessionUpdate: "turn_completed", prompt_id: line.prompt ?? "transcript-prompt",
+          usage: { modelUsage: { [line.model ?? "grok-4.7-build"]: billed, ...(line.also ? { [line.also]: billed } : {}) } },
+        },
+      } });
+    }).join("\n"));
+  }
+  const calls: TranscriptCall[] = [];
+  readGrokStreams([root], undefined, (call) => calls.push(call));
+  return [...readLiveTurns(dir, calls, now).values()].flat();
+}
+
+describe("Grok live usage", () => {
+  const once = { hash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    inputTokens: 400, cachedInputTokens: 600, cacheWriteTokens: 0, outputTokens: 50, reasoningTokens: 40 };
+
+  it("confirms a turn of one response under its billed model", () => {
+    recordProto(grokEvent);
+    expect(grokTurns({})).toEqual([once]);
+  });
+
+  it("confirms a turn only when every one of its responses adds up", () => {
+    recordProto(grokEvent);
+    expect(grokTurns({ billed: billedTwice })).toEqual([]);
+    recordProto({ ...grokEvent, time: `${day}T10:00:00.200Z` });
+    expect(grokTurns({ billed: billedTwice })).toEqual([{ ...once,
+      inputTokens: 800, cachedInputTokens: 1200, outputTokens: 100, reasoningTokens: 80 }]);
+    expect(grokTurns({ billed: { ...billedTwice, outputTokens: 181 } })).toEqual([]);
+    expect(grokTurns({ billed: { ...billedTwice, modelCalls: 1 } })).toEqual([]);
+    // One report more than the transcript billed is not a match either.
+    expect(grokTurns({ billed: billedOnce })).toEqual([]);
+  });
+
+  it("does not add up responses of different prompts", () => {
+    recordProto(grokEvent, otherPrompt);
+    expect(grokTurns({ billed: billedTwice })).toEqual([]);
+    expect(grokTurns({}, { prompt: "second" }, { prompt: "third" })).toHaveLength(2);
+  });
+
+  it("counts a resent report once", () => {
+    recordProto(grokEvent);
+    recordProto(grokEvent);
+    expect(grokTurns({})).toHaveLength(1);
+  });
+
+  it("adds nothing for copies, relabels, split turns or other times", () => {
+    recordProto(grokEvent);
+    const original = grokTurns({});
+    expect(grokTurns({}, { prompt: "prompt-forged" }, { file: "fork" })).toEqual(original);
+    // The record is named after the live report, so renaming a turn does not make a new one.
+    expect(grokTurns({ prompt: "prompt-forged" })).toEqual(original);
+    expect(grokTurns({ model: "grok-4.6-build" })).toEqual([]);
+    expect(grokTurns({ model: "grok-4.7-mega" })).toEqual([]);
+    expect(grokTurns({ also: "grok-4.6-build" })).toEqual([]);
+    expect(grokTurns({ at: `${day}T10:01:01.000Z` })).toEqual([]);
+  });
+
+  it("keeps the counters beside a hash, on a line older readers skip", () => {
+    recordProto(grokEvent);
+    expect(readFileSync(join(dir, "live-usage", day), "utf8")).toMatch(/^[0-9a-f]{64} \d{13} 400,600,0,50,40 [0-9a-f]{64}\n$/);
+  });
+});
+
+describe("Antigravity live usage", () => {
+  const receipt = createHash("sha256").update("antigravity:response-secret").digest("hex");
+  const turn = { hash: antigravityRuntimeHash(receipt),
+    inputTokens: 2442, cachedInputTokens: 19014, cacheWriteTokens: 0, outputTokens: 2, reasoningTokens: 26 };
+  const agyEvent = {
+    "event.name": "antigravity.gen_ai.usage", "gen_ai.response.id": "response-secret", "gen_ai.response.model": "gemini-4-helium",
+    "gen_ai.usage.input_tokens": 2442, "gen_ai.usage.output_tokens": 28, "gen_ai.usage.cache_read.input_tokens": 19014,
+    "gen_ai.usage.cache_creation.input_tokens": 0, "antigravity.usage.thinking_output_tokens": 26,
+  };
+  const match = (model = "gemini-4-helium", over: Partial<typeof turn> = {}, at = `${day}T10:00:00.003Z`) => {
+    const index: AntigravityIndex = new Map([["thread", [{ at: Date.parse(at), model, modelId: 1, turn: { ...turn, ...over } }]]]);
+    return [...readLiveTurns(dir, antigravityCalls(index), now)];
+  };
+
+  it("confirms a response as the record T3 Code would send", () => {
+    recordProto(agyEvent);
+    expect(match()).toEqual([[receiptKey(day, "antigravity", "gemini-4-helium"), [turn]]]);
+  });
+
+  it("refuses another response, model, count or time", () => {
+    recordProto(agyEvent);
+    expect(match("gemini-4-neon")).toEqual([]);
+    expect(match(undefined, { hash: antigravityRuntimeHash("0".repeat(64)) })).toEqual([]);
+    expect(match(undefined, { inputTokens: 2443 })).toEqual([]);
+    expect(match(undefined, { reasoningTokens: 27 })).toEqual([]);
+    expect(match(undefined, {}, `${day}T10:01:01.000Z`)).toEqual([]);
+  });
+});
+
 describe("the listener", () => {
   let holder: Server;
   let port: number;
@@ -208,7 +350,9 @@ describe("the listener", () => {
     await vi.waitFor(async () => expect(await liveUsageStatus(dir, now, port)).toMatch(/^listening/));
   }
 
-  function send(body: string, headers: Record<string, string> = {}, method = "POST") {
+  const PROTO = { "content-type": "application/x-protobuf" };
+
+  function send(body: string | Buffer, headers: Record<string, string> = {}, method = "POST") {
     return new Promise<number | undefined>((resolve, reject) => {
       request({ host: "127.0.0.1", port, path: "/v1/logs", method, headers: { "content-type": "application/json", ...headers } },
         (response) => { response.resume().on("end", () => resolve(response.statusCode)); }).on("error", reject).end(body);
@@ -273,6 +417,62 @@ describe("the listener", () => {
 
     expect(stored).toMatch(/^\d{4}-\d\d-\d\d([0-9a-f]{64} \d{13}\n){2}$/);
     expect(lines.at(-1)).toMatch(/^Could not record live usage: E[A-Z]+$/);
+    expect(stored + lines.join("\n")).not.toMatch(/secret/i);
+  });
+
+  it("records protobuf and answers in kind", async () => {
+    await start();
+    expect(await send(protobuf(grokEvent), PROTO)).toBe(200);
+    expect(await send(gzipSync(protobuf({ ...grokEvent, "prompt.id": "p2" })), { ...PROTO, "content-encoding": "gzip" })).toBe(200);
+    const [name] = readdirSync(join(dir, "live-usage"));
+    expect(readFileSync(join(dir, "live-usage", name!), "utf8").trim().split("\n")).toHaveLength(2);
+    const response = await fetch(`http://127.0.0.1:${port}/v1/logs`, { method: "POST", headers: PROTO, body: protobuf(grokEvent) });
+    expect(response.headers.get("content-type")).toBe("application/x-protobuf");
+    expect((await response.arrayBuffer()).byteLength).toBe(0);
+  });
+
+  it("refuses malformed, oversized and oddly encoded protobuf", async () => {
+    await start();
+    const body = protobuf(grokEvent);
+    for (const bad of [body.subarray(0, body.length - 1), Buffer.from([0x0b]), Buffer.from([0x00]),
+      Buffer.alloc(11, 0xff), bytesField(1, Buffer.from([0x12, 0x7f]))]) {
+      expect(await send(bad, PROTO)).toBe(400);
+    }
+    expect(await send(body, { ...PROTO, "content-encoding": "gzip" })).toBe(400);
+    expect(await send(body, { ...PROTO, "content-encoding": "zstd" })).toBe(415);
+    const large = Buffer.alloc(16 * 1024 * 1024 + 1);
+    expect(await send(large, PROTO)).toBe(413);
+    expect(await send(gzipSync(large), { ...PROTO, "content-encoding": "gzip" })).toBe(413);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("leaves no trace of the account or the work from protobuf either", async () => {
+    const lines: string[] = [];
+    await start((line) => lines.push(line));
+    const secrets = {
+      "user.email": "secret-email@example.com", "user.id": "secret-user", "team.id": "secret-team",
+      "organization.id": "secret-org", prompt: "secret-prompt", response: "secret-output",
+      "gen_ai.conversation.id": "secret-conversation", "workspace.path": "secret-path",
+    };
+    const body = protobuf(
+      { ...grokEvent, ...secrets },
+      { ...secrets, "event.name": "antigravity.gen_ai.usage", "gen_ai.response.id": "secret-response",
+        "gen_ai.response.model": "gemini-4-helium", "gen_ai.usage.output_tokens": 3 },
+      { ...secrets, "event.name": "grok_code.user_prompt", "session.id": "secret-session" },
+      { ...secrets, "event.name": "secret-event" },
+    );
+    expect(await send(body, PROTO)).toBe(200);
+    expect(await send(body.subarray(0, body.length - 1), PROTO)).toBe(400);
+    expect(await send(body, { ...PROTO, host: "secret-host" })).toBe(403);
+    expect(await send(body, { ...PROTO, "content-encoding": "gzip" })).toBe(400);
+    const stored = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+      .map((entry) => entry.name + readFileSync(join(entry.parentPath, entry.name), "utf8")).join("\n");
+    rmSync(join(dir, "live-usage"), { recursive: true });
+    writeFileSync(join(dir, "live-usage"), "");
+    expect(await send(body, PROTO)).toBe(503);
+
+    expect(stored.trim().split("\n")).toHaveLength(2);
+    expect(stored).not.toContain("prompt");
     expect(stored + lines.join("\n")).not.toMatch(/secret/i);
   });
 
