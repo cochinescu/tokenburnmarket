@@ -1,6 +1,6 @@
 {
   "name": "tokenburnmarket",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Connect your machine to tokenburnmarket: sync agent usage via ccusage, run the MCP server, place bets.",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

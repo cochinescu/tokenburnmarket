@@ -19,7 +19,7 @@ Built by [Formidable Builders](https://formidable.builders). Licensed under the 
 
 ### What counts
 
-Collector **0.6.0+** and the measurement service score the eligible subset of the latest seven UTC days, including today, at standard server prices. Completed Codex, Claude and Antigravity turns in T3 Code must match local history. So must Claude Code, Codex, Grok CLI and Antigravity responses [reported live to the daemon](packages/cli/README.md#score-agents-used-outside-t3-code). Local records can be edited. The independent alternative is a server-fetched OpenAI or Anthropic report for a dedicated API key configured by an operator. Unsupported local totals cannot earn new points. Earlier accepted scores are preserved.
+Collector **0.6.0+** and the measurement service score the eligible subset of the latest seven UTC days, including today, at standard server prices. Completed Codex, Claude and Antigravity turns in T3 Code must match local history. From 0.7.0, the same goes for Claude Code, Codex, Grok CLI and Antigravity responses [reported live to the daemon](packages/cli/README.md#score-agents-used-outside-t3-code). Local records can be edited. The independent alternative is a server-fetched OpenAI or Anthropic report for a dedicated API key configured by an operator. Unsupported local totals cannot earn new points. Earlier accepted scores are preserved.
 
 The league and newly opened markets require positive, checked usage with qualifying evidence. Duplicates, reported totals and quarantined rows are excluded. Existing markets keep their original rules and trades. See [competition and settlement](docs/adr/0010-community-league-and-market-rules.md) and [collector coverage](packages/cli/README.md#usage-sources).
 

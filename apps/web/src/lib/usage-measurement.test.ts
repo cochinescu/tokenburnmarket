@@ -106,6 +106,16 @@ describe("runtime measurement", () => {
     }
   });
 
+  it("accepts a long Grok turn, whose one receipt covers many responses", async () => {
+    // 60 responses that each reread a 150,000 token context.
+    const usage = { inputTokens: 100_000, cachedInputTokens: 9_000_000, cacheWriteTokens: 0, outputTokens: 30_000, reasoningTokens: 0 };
+    const grok = { ...day, ...usage, provider: "grok", model: "grok-4.7-build",
+      receipts: ["a".repeat(64)], turns: [{ hash: turn.hash, ...usage }] };
+    expect(await score(grok)).toHaveProperty("row.measurement", "runtime");
+    const absurd = { ...usage, cachedInputTokens: 2_000_000_000 };
+    expect(await score({ ...grok, ...absurd, turns: [{ hash: turn.hash, ...absurd }] })).toMatchObject({ reason: { code: "incoherent_history" } });
+  });
+
   it("requires the Antigravity response identity that was matched locally", async () => {
     const hash = createHash("sha256").update("t3-agy-v1:" + day.receipts[0]).digest("hex");
     const agy = { ...day, provider: "antigravity", model: "gemini-4-neon", cacheWriteTokens: 0,

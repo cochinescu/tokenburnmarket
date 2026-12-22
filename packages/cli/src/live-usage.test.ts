@@ -279,6 +279,12 @@ describe("Grok live usage", () => {
     expect(grokTurns({}, { prompt: "second" }, { prompt: "third" })).toHaveLength(2);
   });
 
+  it("leaves a turn that ended after the sync began for the next one", () => {
+    const at = `${day}T12:00:00.500Z`;
+    recordProto({ ...grokEvent, time: at });
+    expect(grokTurns({ at })).toEqual([]);
+  });
+
   it("counts a resent report once", () => {
     recordProto(grokEvent);
     recordProto(grokEvent);

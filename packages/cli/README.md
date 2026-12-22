@@ -63,7 +63,7 @@ an executable from a temporary npx cache.
 
 ## Score agents used outside T3 Code
 
-T3 Code turns count on their own. To count Claude Code, Codex, Grok CLI and
+This needs **0.7.0 or later**. T3 Code turns count on their own. To count Claude Code, Codex, Grok CLI and
 Antigravity CLI used directly, let them report each response to the daemon. Add this to `~/.claude/settings.json`:
 
 ```json

@@ -207,7 +207,7 @@ export default function DocsSetupPage() {
       <section id="live" className="scroll-mt-20">
         <h2 className="type-heading">Score agents used outside T3 Code</h2>
         <p className="mt-3 text-[0.95rem] text-muted">
-          T3 Code turns count on their own. To count Claude Code, Codex, Grok CLI and Antigravity CLI used
+          This needs collector 0.7.0 or later. T3 Code turns count on their own. To count Claude Code, Codex, Grok CLI and Antigravity CLI used
           directly, let them report each
           response to the daemon. Add this to <span className="type-data">~/.claude/settings.json</span>:
         </p>
