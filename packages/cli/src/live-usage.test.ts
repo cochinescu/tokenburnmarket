@@ -121,6 +121,14 @@ describe("live usage", () => {
       { id: "resp_2", file: "fork", at: `${day}T10:00:05.000Z` })).toHaveLength(2);
   });
 
+  it("leaves a response written after the sync began for the next one", () => {
+    // ccusage totals are read before the transcripts, so they cannot include it yet.
+    const at = `${day}T12:00:00.500Z`;
+    record({ ...claudeEvent, "event.timestamp": at });
+    expect(claudeTurns({ at }).size).toBe(0);
+    expect(codexTurns({ id: "resp_1", at })).toEqual([]);
+  });
+
   it("ignores transcript usage that was never reported live or was changed since", () => {
     expect(claudeTurns().size).toBe(0);
     record(claudeEvent);

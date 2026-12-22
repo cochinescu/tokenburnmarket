@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { verifySyncBody } from "@tokenburnmarket/core";
+import { MAX_RUNTIME_TURNS, verifySyncBody } from "@tokenburnmarket/core";
 import { generateDeviceKeyPair } from "@tokenburnmarket/core/signing";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { UsageAggregate } from "./ccusage";
@@ -500,6 +500,24 @@ describe("runtime sync", () => {
     });
     expect(turns).toEqual([{ hash: expect.stringMatching(/^[0-9a-f]{64}$/), inputTokens: 1000, cachedInputTokens: 0,
       cacheWriteTokens: 0, outputTokens: 200, reasoningTokens: 0 }]);
+  });
+
+  it("keeps the largest records when a day has more than one upload can carry", async () => {
+    const small = Array.from({ length: MAX_RUNTIME_TURNS }, (_, i) =>
+      ({ ...turn, hash: i.toString(16).padStart(64, "0"), inputTokens: 1, outputTokens: 1 }));
+    const large = { ...turn, hash: "f".repeat(64) };
+    let turns: { hash: string }[] = [];
+    await sync({
+      configPath: freshConfig().path, now: () => NOW, env: ENV, home: tmpdir(), log: () => {},
+      collectUsage: async () => ({ aggregates: ONE_DAY, receipts: new Map([[key, new Set(["a".repeat(64)])]]) }),
+      readTurns: () => new Map([[key, [...small, large]]]),
+      fetch: async (_url, init) => {
+        turns = JSON.parse(String(init?.body)).payload.days[0].turns;
+        return Response.json({ days: [], nextWatermark: null });
+      },
+    });
+    expect(turns).toHaveLength(MAX_RUNTIME_TURNS);
+    expect(turns.some(({ hash }) => hash === large.hash)).toBe(true);
   });
 
   it("says so for Claude Code behind a proxy, which drops the request id", async () => {

@@ -250,6 +250,9 @@ export function readLiveTurns(configDir: string, calls: readonly TranscriptCall[
   const rows = new Map<string, RuntimeTurn[]>();
   const claimed = new Set<string>();
   for (const call of calls) {
+    // History was totalled after `now` but before the transcripts were read. A later
+    // response may be missing from it, and the server refuses a row that exceeds its history.
+    if (call.at > now.getTime()) continue;
     let hash: string;
     if (call.provider === "grok") {
       // The record is named after what was heard live, so a renamed transcript turn is still the same one.
@@ -279,8 +282,14 @@ export function readLiveTurns(configDir: string, calls: readonly TranscriptCall[
   return rows;
 }
 
-const total = (turns: readonly RuntimeTurn[]) => turns.reduce((sum, t) =>
-  sum + t.inputTokens + t.cachedInputTokens + t.cacheWriteTokens + t.outputTokens + t.reasoningTokens, 0);
+const tokens = (t: RuntimeTurn) =>
+  t.inputTokens + t.cachedInputTokens + t.cacheWriteTokens + t.outputTokens + t.reasoningTokens;
+const total = (turns: readonly RuntimeTurn[]) => turns.reduce((sum, t) => sum + tokens(t), 0);
+
+/** Largest first, so a day over the upload limit loses as little as possible. */
+export function largestFirst(turns: readonly RuntimeTurn[]): RuntimeTurn[] {
+  return [...turns].sort((a, b) => tokens(b) - tokens(a));
+}
 
 /** T3 Code runs the same agents, so its turns can be the same work. Use the fuller source, never both. */
 export function fullerTurns(a: RuntimeTurn[] | undefined, b: RuntimeTurn[] | undefined): RuntimeTurn[] | undefined {

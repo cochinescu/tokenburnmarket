@@ -26,7 +26,7 @@ import { antigravityCalls } from "./antigravity.js";
 import { readUsageAggregates } from "./ccusage.js";
 import { buildSyncDays, windowStart } from "./collect.js";
 import { currentConfigPath, readConfig, writeConfig } from "./config.js";
-import { fullerTurns, readLiveTurns, type TranscriptCall } from "./live-usage.js";
+import { fullerTurns, largestFirst, readLiveTurns, type TranscriptCall } from "./live-usage.js";
 import { readReceiptStreams, receiptKey } from "./receipts.js";
 import { acquireSyncLock } from "./sync-lock.js";
 import { usageEnvironment } from "./usage-environment.js";
@@ -323,7 +323,7 @@ async function syncLocked(options: SyncOptions): Promise<number> {
       const budget = MAX_PAYLOAD_BYTES - Buffer.byteLength(JSON.stringify(day)) - 512;
       let used = 0;
       const fitting = [];
-      for (const turn of turns) {
+      for (const turn of largestFirst(turns)) {
         used += Buffer.byteLength(JSON.stringify(turn)) + 1;
         if (used > budget || fitting.length === MAX_RUNTIME_TURNS) break;
         fitting.push(turn);
